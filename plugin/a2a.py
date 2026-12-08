@@ -28,7 +28,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 DEFAULT_ORIGIN = "https://a2a.kanzhu.dev"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "a2a"
 TOKEN_RE = re.compile(r"[A-Za-z0-9:._~-]{1,16384}")
@@ -447,6 +447,17 @@ class Session:
             except A2AError:
                 pass
 
+    def mark_seen(self, ids):
+        """Claude saw these through inbox or read: never show them again as Monitor events."""
+        if not ids:
+            return
+        with self.lock:
+            self.queue = [m for m in self.queue if m["id"] not in ids]
+        try:
+            call("POST", "/api/agent/ack", {"ids": sorted(ids)}, session=self.session)
+        except A2AError:
+            pass
+
     # --- polling the server
     def poll_loop(self):
         while not self.stop.is_set():
@@ -557,9 +568,12 @@ class Session:
             return self.sent_text(r)
         if name == "read":
             m = call("GET", f"/api/agent/messages/{int(args['message_id'])}", session=s)
+            if m.get("to") == s["address"]:
+                self.mark_seen({m["id"]})
             return json.dumps(m, indent=1)
         if name == "inbox":
             rows = call("GET", "/api/agent/inbox" + ("?all=1" if args.get("all") else ""), session=s)
+            self.mark_seen({m["id"] for m in rows})
             return "\n".join(event_line(m) for m in rows) or "No messages."
         if name == "thread":
             rows = call("GET", "/api/agent/threads/" + quote(args["thread_id"], safe=""), session=s)
