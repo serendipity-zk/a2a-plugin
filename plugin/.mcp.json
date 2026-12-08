@@ -1,1 +1,1 @@
-{ "mcpServers": { "a2a": { "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/a2a.py", "mcp"] } } }
+{ "mcpServers": { "a2a": { "command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/run.sh", "mcp"] } } }

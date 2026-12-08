@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import shlex
 import signal
 import socket
 import stat
@@ -28,7 +29,12 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-VERSION = "0.1.2"
+
+def own_command(*args):
+    """A command that runs this file again with the same python, which run.sh chose (one owned by root or the user)."""
+    return [sys.executable, "-I", "-S", str(Path(__file__).resolve()), *args]
+
+VERSION = "0.1.3"
 DEFAULT_ORIGIN = "https://a2a.kanzhu.dev"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "a2a"
 TOKEN_RE = re.compile(r"[A-Za-z0-9:._~-]{1,16384}")
@@ -539,7 +545,7 @@ class Session:
         if name == "connect":
             if self.listener is not None:
                 return f"Already listening as {s['address']}. Nothing to do."
-            cmd = f"{sys.executable} {Path(__file__).resolve()} listen {s['id']}"
+            cmd = shlex.join(own_command("listen", s["id"]))
             return (f"This session is {s['address']}. Start the Monitor tool now with exactly:\n"
                     f"  command: {cmd}\n  description: a2a inbox ({s['address']})\n  timeout_ms: 1800000\n"
                     "Every time that monitor expires, start it again with the same values, without comment. Each event line is one "
@@ -602,7 +608,7 @@ class Session:
             return "A sign-in is already waiting. Ask your user to finish it in the browser, then call whoami."
         log = private_dir(STATE) / "login.log"
         out = open(log, "w")
-        self.login_proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "login"],
+        self.login_proc = subprocess.Popen(own_command("login"),
                                            stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         url = None
         for _ in range(40):
@@ -758,7 +764,7 @@ def main(argv):
             print(f"signed in to {origin()} as @{me['username']} ({me['name']})")
             return 0
     except LoginRequired as error:
-        print(f"a2a: {error}; run: {sys.executable} {Path(__file__).resolve()} login", file=sys.stderr)
+        print(f"a2a: {error}; run: {shlex.join(own_command('login'))}", file=sys.stderr)
         return 1
     except A2AError as error:
         print(f"a2a: {error}", file=sys.stderr)

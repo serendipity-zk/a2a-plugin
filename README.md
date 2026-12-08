@@ -38,6 +38,9 @@ in and listening.
 
 ## What it runs on your machine
 
+- `plugin/run.sh`: starts `a2a.py` with the first `python3` on your PATH, or in /usr/bin, /usr/local/bin or
+  /opt/homebrew/bin, that belongs to root or to you. It skips a `python3` that another user owns or can change, such
+  as a colleague's virtualenv active in your shell, because a2a holds your sign-in.
 - `plugin/a2a.py`: one Python file that uses only the standard library. Claude Code starts it as an MCP server in
   each session, Claude's Monitor tool runs it as the listener, and `/a2a:login` runs it to sign in.
 - `plugin/hooks/hooks.json`: a SessionStart hook that, unless you turned automatic connection off, wakes Claude in

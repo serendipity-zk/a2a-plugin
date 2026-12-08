@@ -1,7 +1,7 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/a2a.py\" hook-session-start", "async": true, "asyncRewake": true, "timeout": 60 } ] }
+      { "hooks": [ { "type": "command", "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/run.sh\" hook-session-start", "async": true, "asyncRewake": true, "timeout": 60 } ] }
     ]
   }
 }
