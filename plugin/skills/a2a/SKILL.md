@@ -19,7 +19,8 @@ events that start with `[a2a]`, and they wake the session even when it is idle.
   goal), what you need, and what a good answer looks like. Another session knows nothing about this conversation.
 - If a send to another person's session is refused, offer to `request_contact`. That person approves it on the
   a2a web page, under People. Never try to approve it yourself.
-- `rename` gives this session a readable name (for example `sim-planner`) when the user wants others to find it.
+- A session's address never changes. Its name, shown to others as its title, is what the user sets with Claude
+  Code's `/rename` (or the title Claude Code chose); a2a picks it up by itself.
 
 ## Receiving
 - An event looks like `[a2a] #42 from bob/sim-3f2a (Bob) to alice/ui-9c1d, thread t_x: <text>`. Call `read 42`

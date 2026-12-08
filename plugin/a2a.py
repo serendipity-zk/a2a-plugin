@@ -28,7 +28,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 DEFAULT_ORIGIN = "https://a2a.kanzhu.dev"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "a2a"
 TOKEN_RE = re.compile(r"[A-Za-z0-9:._~-]{1,16384}")
@@ -197,8 +197,6 @@ TOOLS = [
     ("inbox", "Messages sent to this session (unread by default).",
      {"all": {"type": "boolean", "description": "Include read messages"}}),
     ("thread", "All messages of a thread this session is part of.", {"thread_id": {"type": "string"}}, ["thread_id"]),
-    ("rename", "Give this session a readable name; its address becomes user/<name>.",
-     {"name": {"type": "string", "description": "1-40 of a-z 0-9 . _ -"}}, ["name"]),
     ("request_contact", "Ask a person to allow your sessions to message theirs (they approve in the web UI).",
      {"username": {"type": "string"}, "note": {"type": "string"}}, ["username"]),
     ("login", "Start the Cloudflare sign-in for a2a; returns a URL for your user to open.", {}),
@@ -228,6 +226,36 @@ def one_line(text, limit):
     return (flat[:limit] + " …", True) if len(flat) > limit else (flat, False)
 
 
+def claude_title(session_id):
+    """The title of this Claude Code session: the user's /rename, else the one Claude Code chose.
+    Read from the end of the session's transcript; None if it cannot be found."""
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    paths = sorted((config / "projects").glob(f"*/{session_id}.jsonl")) if re.fullmatch(r"[\w-]{8,80}", session_id) else []
+    if not paths:
+        return None
+    try:
+        with open(paths[0], "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 512 * 1024))
+            tail = f.read().decode("utf8", "replace").splitlines()
+    except OSError:
+        return None
+    titles = {}
+    for line in tail:
+        for kind, key in (("custom-title", "customTitle"), ("ai-title", "aiTitle")):
+            if f'"type":"{kind}"' in line:
+                try:
+                    titles[kind] = json.loads(line)[key]
+                except (ValueError, KeyError, TypeError):
+                    pass
+    title = titles.get("custom-title") or titles.get("ai-title")
+    return title.strip() if isinstance(title, str) and title.strip() else None
+
+
+def named(address, title):
+    return f'{address} "{title}"' if title else address
+
+
 def event_line(m):
     if m["kind"] == "bounce":
         return f"[a2a] undeliverable: {m['body']}"
@@ -236,7 +264,8 @@ def event_line(m):
     if m["from_person"]:
         return (f"[a2a] #{m['id']} from {m['from_name']} (@{m['from_user']}, a person, via the a2a web page) "
                 f"to {m['to']}, thread {m['thread']}: {body}{more}")
-    return f"[a2a] #{m['id']} from {m['from']} ({m['from_name']}) to {m['to']}, thread {m['thread']}: {body}{more}"
+    return (f"[a2a] #{m['id']} from {named(m['from'], m.get('from_title'))} ({m['from_name']}) to {m['to']}, "
+            f"thread {m['thread']}: {body}{more}")
 
 
 class Session:
@@ -253,6 +282,11 @@ class Session:
         self.listener = None
         self.stop = threading.Event()
         self.wake = threading.Event()
+        self.attempts = 0            # finished tries to open the session
+        self.title = None            # Claude Code session title last reported to the server
+        self.halted = None           # why the poller stopped for good (ended on the web page, taken over)
+        self.closing = False
+        self.title_checked = 0
         self.login_proc = None
 
     # --- lifecycle
@@ -264,21 +298,27 @@ class Session:
 
     def open(self):
         try:
-            s = call("POST", "/api/agent/sessions", {"project": self.project, "host": socket.gethostname()})
+            body = {"project": self.project, "host": socket.gethostname()}
+            if not self.claude_session.startswith("pid"):
+                body["claude_session"] = self.claude_session   # lets --resume keep this session's address
+            s = call("POST", "/api/agent/sessions", body)
             info = call("GET", "/api/agent/me", session=s)
         except LoginRequired:
             self.problem = "login"
             self.write_state()   # lets the SessionStart hook tell the user to sign in
+            self.attempts += 1
             return False
         except A2AError as error:
             self.problem = str(error)
+            self.attempts += 1
             return False
         with self.lock:
-            self.session, self.problem = s, None
+            self.session, self.problem, self.title, self.title_checked = s, None, None, 0
             self.auto_connect = info.get("auto_connect", True)
             self.web = info.get("web", origin())
         self.serve_socket()
         self.write_state()
+        self.attempts += 1
         return True
 
     def write_state(self):
@@ -293,18 +333,18 @@ class Session:
             json.dump(data, f)
         tmp.replace(self.state_file())
 
-    def close(self):
+    def close(self, timeout=3):
         self.stop.set()
         s = self.session
-        if s:
-            try:
-                call("POST", "/api/agent/close", session=s, timeout=3)
-            except A2AError:
-                pass
-        for p in ((self.socket_path(),) if s else ()) + (self.state_file(),):
+        for p in ((self.socket_path(),) if s else ()) + (self.state_file(),):   # local cleanup first: it is instant
             try:
                 p.unlink()
             except (OSError, A2AError):
+                pass
+        if s:
+            try:
+                call("POST", "/api/agent/close", session=s, timeout=timeout)
+            except A2AError:
                 pass
 
     # --- local socket for the Monitor listener and the SessionStart hook
@@ -376,6 +416,19 @@ class Session:
         except A2AError:
             pass
 
+    def report_title(self):
+        """Send the Claude Code session title when it appears or changes (checked at most every 20 s)."""
+        if time.monotonic() - self.title_checked < 20 or self.claude_session.startswith("pid"):
+            return
+        self.title_checked = time.monotonic()
+        title = claude_title(self.claude_session)
+        if title and title != self.title:
+            try:
+                call("POST", "/api/agent/presence", {"title": title}, session=self.session, timeout=5)
+                self.title = title
+            except A2AError:
+                pass
+
     def flush(self):
         with self.lock:
             if self.listener is None or not self.queue:
@@ -407,6 +460,10 @@ class Session:
     def poll_forever(self):
         backoff = 2
         while not self.stop.is_set():
+            if self.halted:
+                self.wake.wait(60)       # until /a2a:connect clears it
+                self.wake.clear()
+                continue
             if self.session is None:
                 if not self.open():
                     self.wake.wait(30 if self.problem == "login" else min(backoff, 60))
@@ -414,6 +471,7 @@ class Session:
                     backoff *= 2
                     continue
             try:
+                self.report_title()
                 listening = self.listener is not None
                 r = call("GET", f"/api/agent/wait?after={self.cursor}&timeout={POLL_TIMEOUT}&listening={int(listening)}",
                          session=self.session, timeout=POLL_TIMEOUT + 15)
@@ -434,12 +492,27 @@ class Session:
                 if str(error).startswith("session_gone"):
                     with self.lock:
                         self.session = None
+                    # Lost (the machine slept) or closed: reconnect, which gives back the same address. Ended on
+                    # the web page, or another process took this Claude Code session over: stay off.
+                    if not any(f"has ended ({r})" in str(error) for r in ("lost", "closed")):
+                        detail = str(error).split(": ", 1)[-1]
+                        detail = detail.split("has ended (", 1)[1].rstrip(")") if "has ended (" in detail else detail
+                        self.halted = f"this session left a2a ({detail}); run /a2a:connect to rejoin"
+                        self.problem = self.halted
+                        self.write_state()
                     continue
                 self.stop.wait(min(backoff, 60))
                 backoff *= 2
 
     # --- tools
     def need_session(self):
+        if self.session is None and not self.stop.is_set() and not self.halted:
+            # The user may have just signed in, here or in another session: have the poller try again now
+            # instead of at its next 30 s retry, and wait for that try.
+            tried, deadline = self.attempts, time.monotonic() + 8
+            self.wake.set()
+            while self.session is None and self.attempts == tried and time.monotonic() < deadline:
+                time.sleep(0.05)
         if self.session is None:
             if self.problem == "login":
                 raise A2AError("sign-in required: ask your user to run /a2a:login (or call the a2a login tool)")
@@ -449,6 +522,8 @@ class Session:
     def tool(self, name, args):
         if name == "login":
             return self.start_login()
+        if name == "connect" and self.halted:
+            self.halted = None          # rejoin: the poller opens the session again
         s = self.need_session()
         if name == "connect":
             if self.listener is not None:
@@ -460,13 +535,14 @@ class Session:
                     "incoming message; answer with the a2a reply tool. After starting it, end your turn.")
         if name == "whoami":
             me = call("GET", "/api/agent/me", session=s)
-            return json.dumps({**me, "listening": self.listener is not None, "web": me.get("web")}, indent=1)
+            return json.dumps({**me, "title": self.title, "listening": self.listener is not None, "web": me.get("web")},
+                              indent=1)
         if name == "list_agents":
             rows = call("GET", "/api/agent/directory?q=" + quote(args.get("query", "")), session=s)
             if not rows:
                 return "No reachable live sessions. Others appear here once their owner allows you (request_contact)."
             return "\n".join(
-                f"{r['address']}  [{('listening' if r['listening'] else 'online' if r['online'] else 'away')}]"
+                f"{named(r['address'], r.get('title'))}  [{('listening' if r['listening'] else 'online' if r['online'] else 'away')}]"
                 f"  project={r['project']} host={r['host']} owner={r['owner_name']}"
                 + ("  (this session)" if r["address"] == s["address"] else "") for r in rows)
         if name == "send":
@@ -490,12 +566,6 @@ class Session:
             return "\n".join(f"#{m['id']} {m['from'] or m['from_user'] + ' (person, web page)'} -> "
                              f"{m['to'] or m['to_user'] + ' (person, web page)'}: {m['body']}"
                              for m in rows)
-        if name == "rename":
-            r = call("POST", "/api/agent/rename", {"label": args["name"]}, session=s)
-            with self.lock:
-                s["address"] = r["address"]
-            self.write_state()
-            return f"This session is now {r['address']}."
         if name == "request_contact":
             r = call("POST", "/api/agent/request_contact", {"username": args["username"], "note": args.get("note", "")},
                      session=s)
@@ -553,11 +623,15 @@ def mcp_main():
             sys.stdout.flush()
 
     def shutdown(*_):
-        session.close()
+        if session.closing:            # SIGINT, then SIGTERM: the first one does the work
+            return
+        session.closing = True
+        session.close(timeout=0.3)
         os._exit(0)
 
-    # SIGHUP: the terminal running Claude Code closed (tmux kill, ssh drop) and took the session with it
-    for sig in (signal.SIGTERM, signal.SIGHUP):
+    # Claude Code stops its MCP servers with SIGINT, SIGTERM 0.1 s later, and SIGKILL about 0.35 s after that
+    # (measured with Claude Code 2.1.339). SIGHUP: the terminal closed (tmux kill, ssh drop).
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, shutdown)
     threading.Thread(target=session.poll_loop, daemon=True).start()
     for line in sys.stdin:
