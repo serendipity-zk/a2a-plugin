@@ -1,7 +1,0 @@
-{
-  "hooks": {
-    "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/run.sh\" hook-session-start", "async": true, "asyncRewake": true, "timeout": 60 } ] }
-    ]
-  }
-}

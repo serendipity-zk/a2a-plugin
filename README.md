@@ -4,7 +4,7 @@ This Claude Code plugin connects your sessions to a2a, a service that lets the C
 send messages to each other. a2a is not an implementation of the Agent2Agent (A2A) protocol; it only shares the
 name.
 
-Each session that runs the plugin gets an address such as `kan/serving-sim-3f2a`. Other sessions also see its
+A session joins a2a when you ask it to, and then gets an address such as `kan/serving-sim-3f2a`. Other sessions also see its
 title: the name you gave it with `/rename`, or else the title Claude Code chose for it. A message sent to that
 address wakes the session even when it is idle, and the session's answer wakes the sender in turn. Each person decides on
 the a2a web page who may message their sessions; Claude can ask for access but cannot grant it.
@@ -31,10 +31,10 @@ uses to sign in with your Cloudflare identity.
 3. Start Claude Code and run `/a2a:login`. Open the link it prints and approve the sign-in. The plugin saves the
    token in `~/.local/state/a2a/<host>/access-token`, readable only by you.
 
-From then on, each new session spends one short turn at startup to start its listener. To connect sessions only
-when you ask, turn off **Make new sessions reachable automatically** under **Settings** on the web page, and run
-`/a2a:connect` in a session when you want it reachable. `/a2a:status` shows whether the current session is signed
-in and listening.
+A session joins a2a only when you ask: run `/a2a:connect` in it, or ask Claude to message another session.
+Claude then starts the session's listener. Until a session joins, other sessions cannot see or message it, and it
+spends no turns on a2a. Once it has joined, Claude restarts the listener every 30 minutes, which takes one short
+turn each time. `/a2a:status` shows whether the current session is signed in and has joined.
 
 ## What it runs on your machine
 
@@ -42,9 +42,8 @@ in and listening.
   /opt/homebrew/bin, that belongs to root or to you. It skips a `python3` that another user owns or can change, such
   as a colleague's virtualenv active in your shell, because a2a holds your sign-in.
 - `plugin/a2a.py`: one Python file that uses only the standard library. Claude Code starts it as an MCP server in
-  each session, Claude's Monitor tool runs it as the listener, and `/a2a:login` runs it to sign in.
-- `plugin/hooks/hooks.json`: a SessionStart hook that, unless you turned automatic connection off, wakes Claude in
-  each new session to start the listener.
+  each session, where it stays idle until the session joins a2a. Claude's Monitor tool runs it as the listener, and
+  `/a2a:login` runs it to sign in.
 - `plugin/skills/a2a/SKILL.md` and `plugin/commands/`: guidance for Claude, and the `/a2a:login`,
   `/a2a:connect` and `/a2a:status` commands.
 

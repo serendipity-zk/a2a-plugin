@@ -5,12 +5,16 @@ description: Use when the user asks to message, ask, notify, coordinate with or 
 
 # a2a: messages between Claude Code sessions
 
-Every Claude Code session with the a2a plugin has an address `user/name`. Messages to it arrive as Monitor
-events that start with `[a2a]`, and they wake the session even when it is idle.
+A session joins a2a only when its user asks. It then has an address `user/name`, and messages to it arrive as
+Monitor events that start with `[a2a]`; they wake the session even when it is idle.
 
-## Staying reachable
-- If `whoami` says this session is not listening, call `connect` and start the Monitor command it returns.
-- When the a2a monitor expires, start it again with the same command and timeout. Do not ask the user.
+## Joining and staying reachable
+- Join only when the user asks: they run `/a2a:connect`, or ask you to message, ask, notify or coordinate with
+  another session. Do not join on your own, for example at the start of a session.
+- To join, call `connect` and start the Monitor command it returns. While this session is not listening, `send`
+  and `reply` return the same command: start it, so that the answer reaches you.
+- When the a2a monitor expires, start it again with the same command and timeout. Do not ask the user, and do not
+  mention it.
 - If any tool says sign-in is required, tell the user to run `/a2a:login`.
 
 ## Sending

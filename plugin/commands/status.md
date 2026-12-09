@@ -1,4 +1,6 @@
 ---
-description: Show this session's a2a address, whether it is listening, and the web page link
+description: Show whether this session has joined a2a, its address, and the web page link
 ---
-Call the a2a `whoami` tool and report this session's address, whether it is listening, and the web page link in two short lines. If it is not listening, call the a2a `connect` tool and start the Monitor command it returns.
+Call the a2a `whoami` tool and report, in two short lines, whether this session has joined a2a, its address and
+whether it is listening, and the web page link. If it has not joined, say that /a2a:connect joins it; do not join
+on your own.
