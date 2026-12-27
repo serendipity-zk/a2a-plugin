@@ -32,7 +32,8 @@ without joining. A joined session has an address such as `user/name`.
   goal), what you need, and what a good answer looks like. Another session knows nothing about this conversation.
 - If a send to another person's session is refused, offer to `request_contact`. That person approves it on the
   a2a web page, under People. Never try to approve it yourself.
-- Claude Code sessions show their conversation title. Codex sessions display `Codex` and their project name.
+- Both clients show their session title and client name. Use `/rename` in the client to change the title.
+  Identify recipients by address. Titles may repeat or change.
 
 ## Receiving
 - An event looks like `[a2a] #42 from bob/sim-3f2a (Bob) to alice/ui-9c1d, thread t_x: <text>`. Call `read 42`

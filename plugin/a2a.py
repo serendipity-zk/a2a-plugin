@@ -34,7 +34,7 @@ def own_command(*args):
     """A command that runs this file again with the same python, which run.sh chose (one owned by root or the user)."""
     return [sys.executable, "-I", "-S", str(Path(__file__).resolve()), *args]
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 DEFAULT_ORIGIN = "https://a2a.kanzhu.dev"
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "a2a"
 TOKEN_RE = re.compile(r"[A-Za-z0-9:._~-]{1,16384}")
@@ -206,7 +206,7 @@ TOOLS = [
                 "expiry). Only when your user asks.", {}),
     ("whoami", "Whether this session has joined a2a, its address, whether it is listening, and the web UI link.", {}),
     ("list_agents", "Live sessions you can message: your own and those of people who allowed you.",
-     {"query": {"type": "string", "description": "Optional filter on address, project or name"}}),
+     {"query": {"type": "string", "description": "Optional filter on address, client, project or name"}}),
     ("send", "Start a conversation: send a message to another session by address (user/name), or to a person's "
              "only live session by username.",
      {"to": {"type": "string"}, "body": {"type": "string"}}, ["to", "body"]),
@@ -280,6 +280,53 @@ def claude_title(session_id):
     return title.strip() if isinstance(title, str) and title.strip() else None
 
 
+def codex_title(thread_id):
+    """Look up only this thread's display name. Codex's title and preview may contain the user's prompt."""
+    if not thread_id:
+        return None
+    # Codex may omit CODEX_HOME from the stdio environment. A marketplace install lives at
+    # <home>/plugins/cache/<marketplace>/a2a/<version>/a2a.py even with a custom home.
+    root = Path(__file__).resolve().parent
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    if not os.environ.get("CODEX_HOME") and root.parts[-5:-3] == ("plugins", "cache") and root.parent.name == "a2a":
+        home = root.parents[4]
+    # The CLI appends a record on rename. Ignore partial writes and take the last matching record.
+    try:
+        with (home / "session_index.jsonl").open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 1024 * 1024))
+            lines = f.read().splitlines()
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(row, dict) and row.get("id") == thread_id and isinstance(row.get("thread_name"), str):
+                return row["thread_name"].strip()
+    except OSError:
+        pass
+
+    # Some hosts persist names only in the state DB. Open the latest schema read-only and fail quietly
+    # on missing or locked databases. Never substitute title, preview, or the first message.
+    try:
+        import sqlite3
+        from contextlib import closing
+    except ImportError:
+        return None
+    try:
+        states = [p for p in home.glob("state_*.sqlite") if re.fullmatch(r"state_[0-9]+", p.stem)]
+        if states:
+            path = max(states, key=lambda p: int(p.stem.split("_")[1]))
+            with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
+                row = db.execute("SELECT name FROM threads WHERE id=? AND name IS NOT first_user_message",
+                                 (thread_id,)).fetchone()
+            if row and isinstance(row[0], str):
+                return row[0].strip()
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+    return None
+
+
 def named(address, title):
     return f'{address} "{title}"' if title else address
 
@@ -292,7 +339,8 @@ def event_line(m):
     if m["from_person"]:
         return (f"[a2a] #{m['id']} from {m['from_name']} (@{m['from_user']}, a person, via the a2a web page) "
                 f"to {m['to']}, thread {m['thread']}: {body}{more}")
-    return (f"[a2a] #{m['id']} from {named(m['from'], m.get('from_title'))} ({m['from_name']}) to {m['to']}, "
+    client = f" [{m['from_client']}]" if m.get("from_client") else ""
+    return (f"[a2a] #{m['id']} from {named(m['from'], m.get('from_title'))} ({m['from_name']}){client} to {m['to']}, "
             f"thread {m['thread']}: {body}{more}")
 
 
@@ -300,12 +348,15 @@ class Session:
     def __init__(self, me, *, codex=False):
         self.me = me
         self.codex = codex
+        self.codex_thread = None
         self.claude_session = os.environ.get("CLAUDE_CODE_SESSION_ID") or f"pid{os.getppid()}"
         self.project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
         if codex:
             # Portable plugins start in the plugin cache. Never use that directory or inherit a parent Claude session.
             self.project = "codex"
-            self.claude_session = f"pid{os.getpid()}"
+            # A host without thread metadata gets a process-local address, never a parent session's identity.
+            self.anonymous_key = "codex-" + os.urandom(32).hex()
+            self.claude_session = self.anonymous_key
         self.lock = threading.RLock()
         self.session = None          # {"id", "secret", "address"}
         self.problem = "starting"
@@ -316,7 +367,7 @@ class Session:
         self.stop = threading.Event()
         self.wake = threading.Event()
         self.attempts = 0            # finished tries to open the session
-        self.title = None            # Claude Code session title last reported to the server
+        self.title = None            # last display name reported to the server
         self.halted = None           # why the poller stopped for good (ended on the web page, taken over)
         self.closing = False
         self.title_checked = 0
@@ -452,18 +503,24 @@ class Session:
         except A2AError:
             pass
 
-    def report_title(self):
-        """Send the Claude Code session title when it appears or changes (checked at most every 20 s)."""
-        if time.monotonic() - self.title_checked < 20 or self.claude_session.startswith("pid"):
+    def report_title(self, *, heartbeat=False, refresh=False):
+        """Sync display names without touching the address or the listener flag."""
+        if not (heartbeat or refresh) and time.monotonic() - self.title_checked < 20:
             return
         self.title_checked = time.monotonic()
-        title = claude_title(self.claude_session)
-        if title and title != self.title:
+        title = codex_title(self.codex_thread) if self.codex else claude_title(self.claude_session)
+        if title is not None:
+            title = " ".join("".join(ch for ch in title if ch.isprintable()).split())[:80]
+        update = {"title": title} if title is not None and title != self.title else {}
+        if heartbeat or update:
             try:
-                call("POST", "/api/agent/presence", {"title": title}, session=self.session, timeout=5)
-                self.title = title
+                call("POST", "/api/agent/presence", update, session=self.session, timeout=5)
             except A2AError:
-                pass
+                if heartbeat:
+                    raise
+            else:
+                if update:
+                    self.title = title
 
     def flush(self):
         with self.lock:
@@ -524,9 +581,9 @@ class Session:
             try:
                 if self.codex:
                     # Only an explicit wait fetches pending messages. Keep the address online between turns.
-                    call("POST", "/api/agent/presence", {"title": "Codex"}, session=self.session)
-                    self.title, self.problem, backoff = "Codex", None, 2
-                    self.stop.wait(40)
+                    self.report_title(heartbeat=True)
+                    self.problem, backoff = None, 2
+                    self.stop.wait(20)
                     continue
                 self.report_title()
                 listening = self.listener is not None
@@ -615,8 +672,10 @@ class Session:
                 return f"Already listening as {s['address']}. Nothing to do."
             return f"This session is {s['address']}. " + self.monitor_text(s) + " After starting it, end your turn."
         if name == "whoami":
+            self.report_title(refresh=True)
             me = call("GET", "/api/agent/me", session=s)
-            return json.dumps({**me, "title": self.title, "listening": self.listener is not None, "web": me.get("web")},
+            return json.dumps({**me, "client": "Codex" if self.codex else "Claude Code",
+                               "title": self.title, "listening": self.listener is not None, "web": me.get("web")},
                               indent=1)
         if name == "list_agents":
             rows = call("GET", "/api/agent/directory?q=" + quote(args.get("query", "")), session=s)
@@ -624,7 +683,7 @@ class Session:
                 return "No reachable live sessions. Others appear here once their owner allows you (request_contact)."
             return "\n".join(
                 f"{named(r['address'], r.get('title'))}  [{('listening' if r['listening'] else 'online' if r['online'] else 'away')}]"
-                f"  project={r['project']} host={r['host']} owner={r['owner_name']}"
+                f"  client={r.get('client', 'unknown')} project={r['project']} host={r['host']} owner={r['owner_name']}"
                 + ("  (this session)" if r["address"] == s["address"] else "") for r in rows)
         if name == "send":
             r = call("POST", "/api/agent/send", {"to": args["to"], "body": body_arg(args)}, session=s)
@@ -764,9 +823,10 @@ def mcp_main(codex=False):
                     # Namespace resume keys and fail closed if a host shares this process across threads.
                     thread = (params.get("_meta") or {}).get("threadId")
                     key = ("codex-" + hashlib.sha256(str(thread).encode()).hexdigest()
-                           if thread else f"pid{os.getpid()}")
+                           if thread else session.anonymous_key)
                     if session.joined and session.claude_session != key:
                         raise A2AError("This a2a connection belongs to another thread. Open a separate Codex CLI.")
+                    session.codex_thread = thread
                     session.claude_session = key
                 text, err = session.tool(params.get("name"), params.get("arguments") or {}), False
             except (A2AError, KeyError, ValueError, TypeError) as error:
