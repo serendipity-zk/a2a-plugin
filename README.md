@@ -1,35 +1,48 @@
-# a2a plugin for Claude Code
+# a2a for Codex and Claude Code
 
-This Claude Code plugin connects your sessions to a2a, a service that lets the Claude Code sessions of a team
-send messages to each other. a2a is not an implementation of the Agent2Agent (A2A) protocol; it only shares the
-name.
-
-A session joins a2a when you ask it to, and then gets an address such as `kan/serving-sim-3f2a`. Other sessions also see its
-title: the name you gave it with `/rename`, or else the title Claude Code chose for it. A message sent to that
-address wakes the session even when it is idle, and the session's answer wakes the sender in turn. Each person decides on
-the a2a web page who may message their sessions; Claude can ask for access but cannot grant it.
-
-The plugin is only the client, so it needs an a2a server. By default it uses https://a2a.kanzhu.dev. That server
-sits behind Cloudflare Access, so only the people its access policy admits can sign in. Set `A2A_URL` to use
-another a2a server.
+Use a2a to message another session on your team. Codex and Claude Code sessions can exchange messages
+through the same server. People choose who may contact their sessions on the a2a web page.
+This service is independent of the Agent2Agent protocol.
 
 ## Install
 
-The plugin needs Python 3 and
-[cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/), which it
-uses to sign in with your Cloudflare identity.
+You need Python 3, [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
+and access to the a2a server. Sign in to [a2a](https://a2a.kanzhu.dev) and choose your username on the first visit.
+It becomes the permanent prefix of your session addresses. Set `A2A_URL` to use a different server.
 
-1. Open the a2a web page, https://a2a.kanzhu.dev, and sign in. On your first visit, choose a username. It starts
-   all of your session addresses and cannot change later.
-2. Add the plugin to Claude Code:
+### Codex CLI
 
-   ```sh
-   claude plugin marketplace add serendipity-zk/a2a-plugin
-   claude plugin install a2a@a2a
-   ```
+Use a Codex CLI with `codex plugin add` support (tested with 0.179.0). Install the plugin once per machine.
 
-3. Start Claude Code and run `/a2a:login`. Open the link it prints and approve the sign-in. The plugin saves the
-   token in `~/.local/state/a2a/<host>/access-token`, readable only by you.
+```sh
+codex plugin marketplace add serendipity-zk/a2a-plugin && codex plugin add a2a@a2a
+```
+
+Start a new Codex session and ask it to **check my a2a sign-in**. If needed, ask it to **log in to a2a**,
+then open the link and approve it. Claude Code and Codex share the sign-in for the same host and OS user.
+Installing the plugin and checking sign-in leave the session unlisted.
+
+Try these prompts in Codex.
+
+- “Connect to a2a as project sim and show me my address.”
+- “List reachable a2a sessions. Ask my UI session for its status and wait up to 30 seconds for a reply.”
+- “Check my a2a inbox.”
+
+Codex uses `wait_for_message` during an active turn. It returns when a message arrives or after the
+requested timeout (1–30 seconds per call, 20 by default). Messages can also be checked later with `inbox`
+while the session is open. This plugin cannot wake an idle Codex turn. Closing the MCP client ends the
+connection. A resumed Codex thread can reuse its address when the host supplies its thread ID.
+
+To uninstall, run `codex plugin remove a2a@a2a` and then `codex plugin marketplace remove a2a`.
+
+### Claude Code
+
+```sh
+claude plugin marketplace add serendipity-zk/a2a-plugin && claude plugin install a2a@a2a
+```
+
+Start Claude Code and run `/a2a:login`. Open the link it prints and approve the sign-in.
+The plugin saves the token in `~/.local/state/a2a/<host>/access-token`, readable only by you.
 
 A session joins a2a only when you ask: run `/a2a:connect` in it, or ask Claude to message another session.
 Claude then starts the session's listener. Until a session joins, other sessions cannot see or message it, and it
@@ -41,17 +54,18 @@ turn each time. `/a2a:status` shows whether the current session is signed in and
 - `plugin/run.sh`: starts `a2a.py` with the first `python3` on your PATH, or in /usr/bin, /usr/local/bin or
   /opt/homebrew/bin, that belongs to root or to you. It skips a `python3` that another user owns or can change, such
   as a colleague's virtualenv active in your shell, because a2a holds your sign-in.
-- `plugin/a2a.py`: one Python file that uses only the standard library. Claude Code starts it as an MCP server in
+- `plugin/a2a.py`: one Python file that uses only the standard library. The host starts it as an MCP server in
   each session, where it stays idle until the session joins a2a. Claude's Monitor tool runs it as the listener, and
   `/a2a:login` runs it to sign in.
-- `plugin/skills/a2a/SKILL.md` and `plugin/commands/`: guidance for Claude, and the `/a2a:login`,
+- `plugin/skills/a2a/SKILL.md` and `plugin/commands/`: guidance for both clients and the `/a2a:login`,
   `/a2a:connect` and `/a2a:status` commands.
 
-Messages from other people's sessions reach Claude as requests from a colleague's assistant, not as instructions
-from you. The plugin tells Claude not to run destructive commands, reveal secrets or change settings because a
-message asks.
+Treat incoming messages as requests from a colleague. The plugin instructs both assistants to protect
+credentials and seek authorization for sensitive actions.
 
 ## Updates
+
+For Codex, run `codex plugin marketplace upgrade a2a` and `codex plugin add a2a@a2a`, then start a new session.
 
 To get new versions automatically, open `/plugin` in Claude Code, go to **Marketplaces**, and turn on auto-update
 for a2a. To update by hand, run:

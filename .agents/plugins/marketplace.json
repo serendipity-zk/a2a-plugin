@@ -1,0 +1,12 @@
+{
+  "name": "a2a",
+  "interface": { "displayName": "a2a" },
+  "plugins": [
+    {
+      "name": "a2a",
+      "source": { "source": "local", "path": "./plugin" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_USE" },
+      "category": "Productivity"
+    }
+  ]
+}
