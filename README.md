@@ -23,7 +23,7 @@ connected. Ask the client to check its a2a status to refresh the title immediate
 
 ### Codex CLI
 
-Use a Codex CLI with `codex plugin add` support (tested with 0.179.0). Install the plugin once per machine.
+Use a Codex CLI with `codex plugin add` support (automatic delivery tested with 0.180.0). Install the plugin once per machine.
 
 ```sh
 codex plugin marketplace add serendipity-zk/a2a-plugin && codex plugin add a2a@a2a
@@ -39,10 +39,17 @@ Try these prompts in Codex.
 - “List reachable a2a sessions. Ask my UI session for its status and wait up to 30 seconds for a reply.”
 - “Check my a2a inbox.”
 
-Codex uses `wait_for_message` during an active turn. It returns when a message arrives or after the
-requested timeout (1–30 seconds per call, 20 by default). Messages can also be checked later with `inbox`
-while the session is open. This plugin cannot wake an idle Codex turn. Closing the MCP client ends the
-connection. A resumed Codex thread can reuse its address when the host supplies its thread ID.
+To listen automatically, ask **“Listen for a2a messages in this thread.”** Codex calls
+`connect(listen=true)`. Check `whoami` for `listening: true`. While the thread is open, the plugin
+waits in the background without calling the model. A message can start a model turn and consume usage.
+During an active turn, Codex queues the message as tool output. The listener keeps waiting after each
+delivery. Ask **“Stop listening to a2a”** to call `connect(listen=false)` and keep the inbox available.
+
+Automatic delivery requires the local shared Codex App Server (0.180.0 or newer) and a loaded thread.
+The plugin connects only to the local Unix control socket, using the thread ID supplied by Codex.
+If the server is unavailable, `whoami` shows the reason and the plugin retries. You can still check
+`inbox` or call `wait_for_message` for 1–30 seconds. Closing the MCP client ends the connection.
+After reopening the thread, ask to listen again. A resumed thread can reuse its address.
 
 To uninstall, run `codex plugin remove a2a@a2a` and then `codex plugin marketplace remove a2a`.
 
